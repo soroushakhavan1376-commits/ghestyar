@@ -24,7 +24,7 @@ jobs:
           gradle-version: '8.4'
       - name: Create Project Files
         run: |
-          mkdir -p app/src/main/java/ir/pishkhan/debtapp/offline2026
+          mkdir -p app/src/main/java/ir/pishkhan/ghestyar2026/offline
           cat << 'EOF' > settings.gradle
           pluginManagement {
               repositories {
@@ -61,14 +61,14 @@ jobs:
               id 'org.jetbrains.kotlin.android'
           }
           android {
-              namespace 'ir.pishkhan.debtapp.offline2026'
+              namespace 'ir.pishkhan.ghestyar2026.offline'
               compileSdk 34
               defaultConfig {
-                  applicationId "ir.pishkhan.debtapp.offline2026"
+                  applicationId "ir.pishkhan.ghestyar2026.offline"
                   minSdk 21
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 2
+                  versionName "1.1"
               }
               signingConfigs {
                   release {
@@ -120,8 +120,8 @@ jobs:
               </application>
           </manifest>
           EOF
-          cat << 'EOF' > app/src/main/java/ir/pishkhan/debtapp/offline2026/MainActivity.kt
-          package ir.pishkhan.debtapp.offline2026
+          cat << 'EOF' > app/src/main/java/ir/pishkhan/ghestyar2026/offline/MainActivity.kt
+          package ir.pishkhan.ghestyar2026.offline
           import android.app.AlertDialog
           import android.content.Context
           import android.graphics.Color
