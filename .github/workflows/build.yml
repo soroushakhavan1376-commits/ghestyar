@@ -136,11 +136,6 @@ jobs:
           import android.view.Gravity
           import android.view.View
           import android.widget.*
-          import ir.cafebazaar.poolakey.Connection
-          import ir.cafebazaar.poolakey.Payment
-          import ir.cafebazaar.poolakey.config.PaymentConfiguration
-          import ir.cafebazaar.poolakey.config.SecurityCheck
-          import ir.cafebazaar.poolakey.request.PurchaseRequest
           import org.json.JSONArray
           import org.json.JSONObject
           import java.util.Locale
@@ -148,6 +143,110 @@ jobs:
           import kotlin.math.min
 
           data class Debt(var id: Long, var name: String, var balance: Double, var installment: Double, var rate: Double)
+
+          class IAPHelper(
+              private val act: ComponentActivity,
+              private val onPro: () -> Unit,
+              private val onStatus: (Boolean) -> Unit
+          ) {
+              private var payObj: Any? = null
+              private var connected = false
+
+              private fun hook(cb: Any, match: (String) -> Boolean, fn0: (() -> Unit)? = null, fn1: ((Any?) -> Unit)? = null) {
+                  val cls = cb.javaClass
+                  for (m in cls.methods) {
+                      if (m.parameterTypes.size == 1 && match(m.name)) {
+                          val pt = m.parameterTypes[0]
+                          try {
+                              if (pt == Function0::class.java && fn0 != null) {
+                                  m.isAccessible = true
+                                  m.invoke(cb, kotlin.jvm.functions.Function0<Unit> { fn0() })
+                              } else if (pt == Function1::class.java && fn1 != null) {
+                                  m.isAccessible = true
+                                  m.invoke(cb, kotlin.jvm.functions.Function1<Any?, Unit> { a -> fn1(a) })
+                              }
+                          } catch (_: Throwable) {}
+                      }
+                  }
+                  var c: Class<*>? = cls
+                  while (c != null) {
+                      for (f in c.declaredFields) {
+                          if (match(f.name)) {
+                              try {
+                                  f.isAccessible = true
+                                  if (f.type == Function0::class.java && fn0 != null) {
+                                      f.set(cb, kotlin.jvm.functions.Function0<Unit> { fn0() })
+                                  } else if (f.type == Function1::class.java && fn1 != null) {
+                                      f.set(cb, kotlin.jvm.functions.Function1<Any?, Unit> { a -> fn1(a) })
+                                  }
+                              } catch (_: Throwable) {}
+                          }
+                      }
+                      c = c.superclass
+                  }
+              }
+
+              fun init() {
+                  try {
+                      val connCls = Class.forName("ir.cafebazaar.poolakey.Connection")
+                      val connObj = connCls.getConstructor(Context::class.java).newInstance(act)
+                      val secCls = Class.forName("ir.cafebazaar.poolakey.config.SecurityCheck")
+                      val disObj = try { secCls.getMethod("Disable").invoke(null) } catch (_: Throwable) {
+                          try { Class.forName("ir.cafebazaar.poolakey.config.SecurityCheck\$Disable").getField("INSTANCE").get(null) } catch (_: Throwable) { secCls.getDeclaredConstructor().newInstance() }
+                      }
+                      val cfgCls = Class.forName("ir.cafebazaar.poolakey.config.PaymentConfiguration")
+                      val cfgObj = cfgCls.getConstructor(secCls).newInstance(disObj)
+                      val payCls = Class.forName("ir.cafebazaar.poolakey.Payment")
+                      payObj = payCls.getConstructor(connCls, cfgCls).newInstance(connObj, cfgObj)
+
+                      val cm = connCls.methods.firstOrNull { it.name == "connect" } ?: return
+                      cm.invoke(connObj, kotlin.jvm.functions.Function1<Any?, Unit> { cb ->
+                          if (cb != null) {
+                              hook(cb, { n -> val s = n.lowercase(); s.contains("connect") && !s.contains("disconn") && !s.contains("fail") }, fn0 = { connected = true; query(); onStatus(true) })
+                              hook(cb, { n -> n.lowercase().contains("disconn") }, fn0 = { connected = false })
+                              hook(cb, { n -> val s = n.lowercase(); s.contains("fail") || s.contains("error") }, fn1 = { connected = false })
+                          }
+                      })
+                  } catch (_: Throwable) {}
+              }
+
+              fun query() {
+                  try {
+                      val p = payObj ?: return
+                      val m = p.javaClass.methods.firstOrNull { it.name == "getPurchasedProducts" } ?: return
+                      m.invoke(p, kotlin.jvm.functions.Function1<Any?, Unit> { cb ->
+                          if (cb != null) {
+                              hook(cb, { n -> val s = n.lowercase(); s.contains("success") || s.contains("succeed") }, fn1 = { arg ->
+                                  val list = arg as? List<*>
+                                  val has = list?.any { it ->
+                                      try { it?.javaClass?.methods?.firstOrNull { x -> x.name == "getProductId" }?.invoke(it) == "pro_version" } catch (_: Throwable) { false }
+                                  } == true
+                                  if (has) act.runOnUiThread { onPro() }
+                              })
+                              hook(cb, { n -> val s = n.lowercase(); s.contains("fail") || s.contains("error") }, fn1 = {})
+                          }
+                      })
+                  } catch (_: Throwable) {}
+              }
+
+              fun buy() {
+                  if (!connected) return
+                  try {
+                      val p = payObj ?: return
+                      val reqCls = Class.forName("ir.cafebazaar.poolakey.request.PurchaseRequest")
+                      val reqObj = try { reqCls.getConstructor(String::class.java, String::class.java, String::class.java).newInstance("pro_version", "", null) } catch (_: Throwable) { reqCls.getConstructor(String::class.java, String::class.java).newInstance("pro_version", "") }
+                      val m = p.javaClass.methods.firstOrNull { it.name == "purchaseProduct" || it.name == "purchase" } ?: return
+                      val lam = kotlin.jvm.functions.Function1<Any?, Unit> { cb ->
+                          if (cb != null) {
+                              hook(cb, { n -> val s = n.lowercase(); s.contains("succeed") || s.contains("success") }, fn0 = { act.runOnUiThread { onPro() } }, fn1 = { act.runOnUiThread { onPro() } })
+                              hook(cb, { n -> n.lowercase().contains("cancel") }, fn0 = {}, fn1 = {})
+                              hook(cb, { n -> val s = n.lowercase(); s.contains("fail") || s.contains("error") }, fn0 = {}, fn1 = {})
+                          }
+                      }
+                      m.invoke(p, act.activityResultRegistry, reqObj, lam)
+                  } catch (_: Throwable) {}
+              }
+          }
 
           class MainActivity : ComponentActivity() {
               private val prefs by lazy { getSharedPreferences("debt_prefs_2026", Context.MODE_PRIVATE) }
@@ -161,95 +260,38 @@ jobs:
               private lateinit var btnMode: Button
               private lateinit var btnBuyPro: Button
               private lateinit var layoutDebts: LinearLayout
-              private lateinit var connection: Connection
-              private lateinit var payment: Payment
-              private var isBazaarConnected = false
+              private lateinit var iap: IAPHelper
 
-              private val bankList = arrayOf(
-                  "\u0628\u0627\u0646\u06a9 \u0645\u0644\u06cc", "\u0628\u0627\u0646\u06a9 \u0645\u0644\u062a",
-                  "\u0628\u0627\u0646\u06a9 \u0635\u0627\u062f\u0631\u0627\u062a", "\u0628\u0627\u0646\u06a9 \u062a\u062c\u0627\u0631\u062a",
-                  "\u0628\u0627\u0646\u06a9 \u0633\u067e\u0647", "\u0686\u06a9", "\u0633\u0641\u062a\u0647", "\u0628\u062f\u0647\u06cc \u0634\u062e\u0635\u06cc"
-              )
+              private val banks = arrayOf("\u0628\u0627\u0646\u06a9 \u0645\u0644\u06cc", "\u0628\u0627\u0646\u06a9 \u0645\u0644\u062a", "\u0628\u0627\u0646\u06a9 \u0635\u0627\u062f\u0631\u0627\u062a", "\u0628\u0627\u0646\u06a9 \u062a\u062c\u0627\u0631\u062a", "\u0686\u06a9", "\u0633\u0641\u062a\u0647", "\u0628\u062f\u0647\u06cc \u0634\u062e\u0635\u06cc")
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   loadData()
                   buildUI()
-                  initPoolakey()
+                  iap = IAPHelper(this, { if (!isPro) { isPro = true; saveData(); runOnUiThread { refreshUI() } } }, {})
+                  iap.init()
                   refreshUI()
               }
 
               private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-              private fun bg(color: Int, r: Int = 14): GradientDrawable = GradientDrawable().apply {
-                  shape = GradientDrawable.RECTANGLE
-                  cornerRadius = dp(r).toFloat()
-                  setColor(color)
-              }
-
+              private fun bg(c: Int, r: Int = 14): GradientDrawable = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = dp(r).toFloat(); setColor(c) }
               private fun fixDigits(s: String): String {
                   var r = s
                   val p = charArrayOf('\u06f0','\u06f1','\u06f2','\u06f3','\u06f4','\u06f5','\u06f6','\u06f7','\u06f8','\u06f9')
                   val a = charArrayOf('\u0660','\u0661','\u0662','\u0663','\u0664','\u0665','\u0666','\u0667','\u0668','\u0669')
-                  for (i in 0..9) { r = r.replace(p[i], ('0' + i)).replace(a[i], ('0' + i)) }
+                  for (i in 0..9) r = r.replace(p[i], ('0' + i)).replace(a[i], ('0' + i))
                   return r
               }
-
               private fun num(s: String): Double? = fixDigits(s).trim().replace(",", "").toDoubleOrNull()
 
-              private fun initPoolakey() {
-                  connection = Connection(this)
-                  payment = Payment(connection, PaymentConfiguration(localSecurityCheck = SecurityCheck.Disable()))
-                  connection.connect {
-                      onConnected { isBazaarConnected = true; queryPurchased() }
-                      onDisconnected { isBazaarConnected = false }
-                      onFailedToConnect { isBazaarConnected = false }
-                  }
-              }
-
-              private fun queryPurchased() {
-                  if (!isBazaarConnected) return
-                  payment.getPurchasedProducts {
-                      onSuccess { list ->
-                          if (list.any { it.productId == "pro_version" } && !isPro) {
-                              isPro = true; saveData(); runOnUiThread { refreshUI() }
-                          }
-                      }
-                      onFailed {}
-                  }
-              }
-
-              private fun buyPro() {
-                  if (isPro || !isBazaarConnected) return
-                  val req = PurchaseRequest(productId = "pro_version", payload = "")
-                  payment.purchaseProduct(activityResultRegistry, req) {
-                      onPurchaseSucceed {
-                          isPro = true; saveData(); runOnUiThread { refreshUI() }
-                      }
-                      onPurchaseCanceled {}
-                      onPurchaseFailed {}
-                  }
-              }
-
               private fun showPro() {
-                  AlertDialog.Builder(this)
-                      .setTitle("Pro")
-                      .setMessage("\u0628\u062f\u0647\u06cc \u0646\u0627\u0645\u062d\u062f\u0648\u062f + \u0631\u0648\u0634 \u0628\u0647\u0645\u0646\u06cc")
-                      .setPositiveButton("\u062e\u0631\u06cc\u062f") { _, _ -> buyPro() }
-                      .setNegativeButton("\u0628\u0633\u062a\u0646", null).show()
+                  AlertDialog.Builder(this).setTitle("Pro").setMessage("\u0628\u062f\u0647\u06cc \u0646\u0627\u0645\u062d\u062f\u0648\u062f + \u0631\u0648\u0634 \u0628\u0647\u0645\u0646\u06cc")
+                      .setPositiveButton("\u062e\u0631\u06cc\u062f") { _, _ -> iap.buy() }.setNegativeButton("\u0628\u0633\u062a\u0646", null).show()
               }
 
               private fun buildUI() {
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Color.parseColor("#F4F6F9"))
-                      layoutDirection = View.LAYOUT_DIRECTION_RTL
-                      setPadding(dp(14), dp(14), dp(14), dp(14))
-                  }
-                  root.addView(TextView(this).apply {
-                      text = "\u0642\u0633\u0637\u200c\u06cc\u0627\u0631 \u0622\u0641\u0644\u0627\u06cc\u0646"
-                      textSize = 22f; setTextColor(Color.parseColor("#1B5E20")); gravity = Gravity.CENTER
-                  })
+                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#F4F6F9")); layoutDirection = View.LAYOUT_DIRECTION_RTL; setPadding(dp(14), dp(14), dp(14), dp(14)) }
+                  root.addView(TextView(this).apply { text = "\u0642\u0633\u0637\u200c\u06cc\u0627\u0631 \u0622\u0641\u0644\u0627\u06cc\u0646"; textSize = 22f; setTextColor(Color.parseColor("#1B5E20")); gravity = Gravity.CENTER })
                   val scroll = ScrollView(this)
                   val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutDirection = View.LAYOUT_DIRECTION_RTL }
                   scroll.addView(c)
@@ -257,128 +299,4 @@ jobs:
                   tvProStatus = TextView(this).apply { textSize = 14f; gravity = Gravity.CENTER; setPadding(dp(8),dp(8),dp(8),dp(8)); background = bg(Color.parseColor("#FFF3E0")) }
                   c.addView(tvProStatus, LinearLayout.LayoutParams(-1, -2))
 
-                  tvSummary = TextView(this).apply { textSize = 14f; setTextColor(Color.parseColor("#1B5E20")); setPadding(dp(10),dp(10),dp(10),dp(10)); background = bg(Color.parseColor("#E8F5E9")) }
-                  c.addView(tvSummary, LinearLayout.LayoutParams(-1, -2))
-
-                  btnMode = Button(this).apply { setOnClickListener { if (!avalancheMode && !isPro) showPro() else { avalancheMode = !avalancheMode; saveData(); refreshUI() } } }
-                  c.addView(btnMode)
-
-                  btnBuyPro = Button(this).apply { text = "\u062e\u0631\u06cc\u062f Pro"; setOnClickListener { if (!isPro) showPro() } }
-                  c.addView(btnBuyPro)
-
-                  val rowEx = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                  val etExtra = EditText(this).apply { hint = "\u0628\u0648\u062f\u062c\u0647 \u0627\u0636\u0627\u0641\u0647 (\u062a\u0648\u0645\u0627\u0646)"; inputType = InputType.TYPE_CLASS_NUMBER }
-                  rowEx.addView(etExtra, LinearLayout.LayoutParams(0, -2, 1f))
-                  rowEx.addView(Button(this).apply { text = "\u062b\u0628\u062a"; setOnClickListener { extraBudget = num(etExtra.text.toString()) ?: 0.0; saveData(); refreshUI() } })
-                  c.addView(rowEx)
-
-                  val actName = AutoCompleteTextView(this).apply { hint = "\u0646\u0627\u0645 \u0628\u062f\u0647\u06cc"; setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, bankList)); threshold = 1 }
-                  val etBal = EditText(this).apply { hint = "\u0645\u0627\u0646\u062f\u0647 (\u062a\u0648\u0645\u0627\u0646)"; inputType = InputType.TYPE_CLASS_NUMBER }
-                  val etInst = EditText(this).apply { hint = "\u0642\u0633\u0637 \u0645\u0627\u0647\u0627\u0646\u0647"; inputType = InputType.TYPE_CLASS_NUMBER }
-                  val etRate = EditText(this).apply { hint = "\u0633\u0648\u062f \u0633\u0627\u0644\u0627\u0646\u0647 \u066a"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
-                  c.addView(actName); c.addView(etBal); c.addView(etInst); c.addView(etRate)
-
-                  c.addView(Button(this).apply {
-                      text = "\u0627\u0641\u0632\u0648\u062f\u0646 \u0628\u062f\u0647\u06cc"
-                      setBackgroundColor(Color.parseColor("#2E7D32")); setTextColor(Color.WHITE)
-                      setOnClickListener {
-                          if (!isPro && debts.size >= 2) { showPro(); return@setOnClickListener }
-                          val bal = num(etBal.text.toString()) ?: 0.0
-                          if (bal <= 0.0) return@setOnClickListener
-                          debts.add(Debt(System.currentTimeMillis(), actName.text.toString().trim().ifEmpty { "\u0628\u062f\u0647\u06cc" }, bal, num(etInst.text.toString()) ?: 0.0, num(etRate.text.toString()) ?: 0.0))
-                          actName.text.clear(); etBal.text.clear(); etInst.text.clear(); etRate.text.clear()
-                          saveData(); refreshUI()
-                      }
-                  })
-
-                  tvPlanInfo = TextView(this).apply { textSize = 13f; setPadding(dp(8),dp(8),dp(8),dp(8)); background = bg(Color.parseColor("#FFF8E1")) }
-                  c.addView(tvPlanInfo, LinearLayout.LayoutParams(-1, -2))
-
-                  layoutDebts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                  c.addView(layoutDebts)
-                  root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-                  setContentView(root)
-              }
-
-              private fun simulate(): Pair<Double, List<Pair<Debt, Int>>> {
-                  val active = debts.filter { it.balance > 0.0 }.map { it.copy() }.toMutableList()
-                  val useAval = isPro && avalancheMode
-                  val payoff = mutableMapOf<Long, Int>()
-                  var month = 0; var interestSum = 0.0
-                  while (active.any { it.balance > 0.0 } && month < 600) {
-                      month++
-                      val ord = if (useAval) active.filter { it.balance > 0 }.sortedByDescending { it.rate } else active.filter { it.balance > 0 }.sortedBy { it.balance }
-                      var pool = extraBudget
-                      ord.forEach { d -> if (d.rate > 0) { val i = d.balance * (d.rate / 1200.0); d.balance += i; interestSum += i } }
-                      ord.forEach { d -> if (d.balance > 0) d.balance -= min(d.balance, d.installment) }
-                      for (d in ord) if (d.balance > 0 && pool > 0) { val p = min(d.balance, pool); d.balance -= p; pool -= p }
-                      ord.forEach { d -> if (d.balance <= 0.001 && !payoff.containsKey(d.id)) payoff[d.id] = month }
-                      ord.forEach { od -> val idx = active.indexOfFirst { it.id == od.id }; if (idx >= 0) active[idx] = od }
-                  }
-                  val res = debts.filter { it.balance > 0 }.let { if (useAval) it.sortedByDescending { d -> d.rate } else it.sortedBy { d -> d.balance } }.map { it to (payoff[it.id] ?: month) }
-                  return interestSum to res
-              }
-
-              private fun refreshUI() {
-                  val (interest, ord) = simulate()
-                  tvProStatus.text = if (isPro) "Pro \u0641\u0639\u0627\u0644" else "\u0631\u0627\u06cc\u06af\u0627\u0646 (2 \u0628\u062f\u0647\u06cc)"
-                  btnMode.text = if (isPro && avalancheMode) "\u0631\u0648\u0634: \u0628\u0647\u0645\u0646\u06cc" else "\u0631\u0648\u0634: \u06af\u0644\u0648\u0644\u0647\u200c\u0628\u0631\u0641\u06cc"
-                  btnBuyPro.text = if (isPro) "Pro \u0641\u0639\u0627\u0644 \u2713" else "\u062e\u0631\u06cc\u062f Pro"
-                  tvSummary.text = String.format(Locale.US, "\u06a9\u0644: %,.0f | \u0627\u0642\u0633\u0627\u0637: %,.0f | \u0633\u0648\u062f: %,.0f", debts.sumOf { it.balance }, debts.sumOf { it.installment }, interest)
-                  tvPlanInfo.text = ord.joinToString("\n") { (d, m) -> "${d.name} (\u0645\u0627\u0647 $m)" }
-
-                  layoutDebts.removeAllViews()
-                  debts.forEach { d ->
-                      val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8),dp(8),dp(8),dp(8)); background = bg(Color.WHITE) }
-                      card.addView(TextView(this).apply { text = String.format(Locale.US, "%s | %,.0f | %,.0f | %.1f%%", d.name, d.balance, d.installment, d.rate) })
-                      val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                      r.addView(Button(this).apply { text = "\u067e\u0631\u062f\u0627\u062e\u062a"; setOnClickListener { d.balance = max(0.0, d.balance - min(d.balance, d.installment)); saveData(); refreshUI() } }, LinearLayout.LayoutParams(0, -2, 1f))
-                      r.addView(Button(this).apply { text = "\u062d\u0630\u0641"; setOnClickListener { debts.remove(d); saveData(); refreshUI() } }, LinearLayout.LayoutParams(0, -2, 1f))
-                      card.addView(r)
-                      layoutDebts.addView(card)
-                  }
-              }
-
-              private fun saveData() {
-                  val arr = JSONArray()
-                  debts.forEach { d -> arr.put(JSONObject().apply { put("id", d.id); put("name", d.name); put("balance", d.balance); put("installment", d.installment); put("rate", d.rate) }) }
-                  prefs.edit().putString("debts", arr.toString()).putFloat("extra", extraBudget.toFloat()).putBoolean("av", avalancheMode).putBoolean("pro", isPro).apply()
-              }
-
-              private fun loadData() {
-                  extraBudget = prefs.getFloat("extra", 0f).toDouble()
-                  avalancheMode = prefs.getBoolean("av", false)
-                  isPro = prefs.getBoolean("pro", false)
-                  val arr = JSONArray(prefs.getString("debts", "[]") ?: "[]")
-                  for (i in 0 until arr.length()) {
-                      val o = arr.getJSONObject(i)
-                      debts.add(Debt(o.getLong("id"), o.getString("name"), o.getDouble("balance"), o.getDouble("installment"), o.getDouble("rate")))
-                  }
-              }
-
-              override fun onDestroy() {
-                  super.onDestroy()
-                  if (::connection.isInitialized) connection.disconnect()
-              }
-          }
-          EOF
-
-      - name: Build APK
-        run: |
-          SDKM=$(find $ANDROID_HOME -name sdkmanager 2>/dev/null | head -n 1)
-          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
-          "$SDKM" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
-          keytool -genkeypair -v -keystore release.keystore -alias ghestyar -keyalg RSA -keysize 2048 -validity 10000 -storepass 12345678 -keypass 12345678 -dname "CN=GhestYar, OU=App, O=Pishkhan, L=Tehran, ST=Tehran, C=IR"
-          gradle assembleRelease
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: GhestYar-APK
-          path: app/build/outputs/apk/release/app-release.apk
-
-      - name: Upload Keystore
-        uses: actions/upload-artifact@v4
-        with:
-          name: keystore-backup
-          path: release.keystore
+                  tvSummary = TextView(this).apply { textSize = 14f; setTextColor(Color.parseColor("#1B5E20")); setPadding(dp(10),dp(10),dp(10),dp(10)); background = bg(Color.parseColor("#E8F5E9
