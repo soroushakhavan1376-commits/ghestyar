@@ -1,0 +1,692 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Create Project Files
+        run: |
+          mkdir -p app/src/main/java/ir/pishkhan/debtapp/offline2026
+          mkdir -p app/src/main/res/values
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+                  maven { url 'https://jitpack.io' }
+              }
+          }
+          rootProject.name = "GhestYar"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'ir.pishkhan.debtapp.offline2026'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "ir.pishkhan.debtapp.offline2026"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              signingConfigs {
+                  release {
+                      storeFile file("../release.keystore")
+                      storePassword "12345678"
+                      keyAlias "ghestyar"
+                      keyPassword "12345678"
+                  }
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.release
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+              kotlinOptions {
+                  jvmTarget = '1.8'
+              }
+          }
+          dependencies {
+              implementation 'com.github.cafebazaar.Poolakey:poolakey:2.2.0'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <package android:name="com.farsitel.bazaar" />
+              </queries>
+              <application
+                  android:allowBackup="true"
+                  android:label="قسط‌یار آفلاین"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/ir/pishkhan/debtapp/offline2026/MainActivity.kt
+          package ir.pishkhan.debtapp.offline2026
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.*
+          import ir.cafebazaar.poolakey.Connection
+          import ir.cafebazaar.poolakey.Payment
+          import ir.cafebazaar.poolakey.callback.ConnectionCallback
+          import ir.cafebazaar.poolakey.callback.PurchaseCallback
+          import ir.cafebazaar.poolakey.callback.QueryPurchaseCallback
+          import ir.cafebazaar.poolakey.config.PaymentConfiguration
+          import ir.cafebazaar.poolakey.config.SecurityCheck
+          import ir.cafebazaar.poolakey.entity.PurchaseInfo
+          import ir.cafebazaar.poolakey.request.PurchaseRequest
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.util.Locale
+          import kotlin.math.max
+          import kotlin.math.min
+
+          data class Debt(
+              var id: Long,
+              var name: String,
+              var balance: Double,
+              var installment: Double,
+              var rate: Double
+          )
+
+          class MainActivity : Activity() {
+
+              companion object {
+                  private const val PRO_PRODUCT_ID = "pro_version"
+                  private const val MAX_FREE_DEBTS = 2
+              }
+
+              private val prefs by lazy { getSharedPreferences("debt_planner_prefs_2026", Context.MODE_PRIVATE) }
+              private val debts = mutableListOf<Debt>()
+              private var extraBudget = 0.0
+              private var avalancheMode = false
+              private var isPro = false
+
+              private lateinit var tvSummary: TextView
+              private lateinit var tvPlanInfo: TextView
+              private lateinit var tvProStatus: TextView
+              private lateinit var btnMode: Button
+              private lateinit var btnBuyPro: Button
+              private lateinit var layoutDebts: LinearLayout
+
+              private lateinit var connection: Connection
+              private lateinit var payment: Payment
+              private var isBazaarConnected = false
+
+              private val bankList = arrayOf(
+                  "بانک ملی ایران", "بانک ملت", "بانک صادرات ایران", "بانک تجارت",
+                  "بانک سپه", "بانک کشاورزی", "بانک مسکن", "بانک پارسیان",
+                  "بانک پاسارگاد", "بانک سامان", "بانک اقتصاد نوین", "بانک شهر",
+                  "بانک رفاه کارگران", "بانک آینده", "بانک قرض‌الحسنه مهر ایران",
+                  "بانک قرض‌الحسنه رسالت", "وام قرض‌الحسنه", "چک", "سفته", "بدهی شخصی"
+              )
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  loadData()
+                  buildUI()
+                  initPoolakey()
+                  refreshUI()
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              private fun roundedBg(color: Int, radius: Int = 16, strokeColor: Int? = null): GradientDrawable {
+                  return GradientDrawable().apply {
+                      shape = GradientDrawable.RECTANGLE
+                      cornerRadius = dp(radius).toFloat()
+                      setColor(color)
+                      strokeColor?.let { setStroke(dp(1), it) }
+                  }
+              }
+
+              private fun toEnglishDigits(str: String): String {
+                  val persianDigits = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
+                  val arabicDigits = charArrayOf('٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩')
+                  var result = str
+                  for (i in 0..9) {
+                      result = result.replace(persianDigits[i], ('0' + i))
+                      result = result.replace(arabicDigits[i], ('0' + i))
+                  }
+                  return result
+              }
+
+              private fun parseDouble(str: String): Double? {
+                  return toEnglishDigits(str).trim().replace(",", "").toDoubleOrNull()
+              }
+
+              private fun initPoolakey() {
+                  connection = Connection(this)
+                  val config = PaymentConfiguration(localSecurityCheck = SecurityCheck.Disable())
+                  payment = Payment(connection, config)
+
+                  connection.connect(object : ConnectionCallback {
+                      override fun onConnected() {
+                          isBazaarConnected = true
+                          queryPurchasedProducts()
+                      }
+                      override fun onDisconnected() {
+                          isBazaarConnected = false
+                      }
+                      override fun onFailedToConnect(error: ir.cafebazaar.poolakey.ConnectionError) {
+                          isBazaarConnected = false
+                      }
+                  })
+              }
+
+              private fun queryPurchasedProducts() {
+                  if (!isBazaarConnected) return
+                  payment.getPurchasedProducts(object : QueryPurchaseCallback {
+                      override fun onSuccess(purchasedProducts: List<PurchaseInfo>) {
+                          val hasPro = purchasedProducts.any { it.productId == PRO_PRODUCT_ID }
+                          if (hasPro && !isPro) {
+                              isPro = true
+                              saveData()
+                              runOnUiThread { refreshUI() }
+                          }
+                      }
+                      override fun onFailed(error: ir.cafebazaar.poolakey.QueryPurchaseError) {}
+                  })
+              }
+
+              private fun purchasePro() {
+                  if (isPro) {
+                      Toast.makeText(this, "نسخه Pro قبلاً فعال شده است.", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  if (!isBazaarConnected) {
+                      Toast.makeText(this, "برای خرید، کافه‌بازار باید نصب و باز باشد.", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  val request = PurchaseRequest(productId = PRO_PRODUCT_ID, payload = "")
+                  payment.purchaseProduct(this, request, object : PurchaseCallback {
+                      override fun onPurchaseSucceed(purchaseInfo: PurchaseInfo?) {
+                          isPro = true
+                          saveData()
+                          runOnUiThread {
+                              Toast.makeText(this@MainActivity, "نسخه Pro فعال شد!", Toast.LENGTH_LONG).show()
+                              refreshUI()
+                          }
+                      }
+                      override fun onPurchaseCanceled() {
+                          Toast.makeText(this@MainActivity, "خرید لغو شد.", Toast.LENGTH_SHORT).show()
+                      }
+                      override fun onPurchaseFailed(error: ir.cafebazaar.poolakey.PurchaseError) {
+                          Toast.makeText(this@MainActivity, "خطا: ${error.message}", Toast.LENGTH_LONG).show()
+                      }
+                  })
+              }
+
+              private fun showProDialog() {
+                  AlertDialog.Builder(this)
+                      .setTitle("نسخه Pro")
+                      .setMessage("✅ بدهی نامحدود\n✅ روش بهمنی\n✅ برنامه کامل تسویه\n\nخرید یک‌باره و دائمی")
+                      .setPositiveButton("خرید Pro") { _, _ -> purchasePro() }
+                      .setNegativeButton("بستن", null)
+                      .show()
+              }
+
+              private fun buildUI() {
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.parseColor("#F4F6F9"))
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
+                  }
+
+                  root.addView(TextView(this).apply {
+                      text = "قسط‌یار آفلاین"
+                      textSize = 22f
+                      setTextColor(Color.parseColor("#1B5E20"))
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(8), 0, dp(12))
+                  })
+
+                  val scroll = ScrollView(this)
+                  val content = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                  }
+                  scroll.addView(content)
+
+                  tvProStatus = TextView(this).apply {
+                      textSize = 14f
+                      gravity = Gravity.CENTER
+                      setPadding(dp(10), dp(8), dp(10), dp(8))
+                      background = roundedBg(Color.parseColor("#FFF3E0"), 12, Color.parseColor("#FFB74D"))
+                  }
+                  content.addView(tvProStatus, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+                  tvSummary = TextView(this).apply {
+                      textSize = 15f
+                      setTextColor(Color.parseColor("#1B5E20"))
+                      setPadding(dp(14), dp(14), dp(14), dp(14))
+                      background = roundedBg(Color.parseColor("#E8F5E9"), 16, Color.parseColor("#A5D6A7"))
+                  }
+                  content.addView(tvSummary, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+                  val controlCard = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(14), dp(14), dp(14), dp(14))
+                      background = roundedBg(Color.WHITE, 16, Color.parseColor("#E0E0E0"))
+                  }
+
+                  btnMode = Button(this).apply {
+                      setOnClickListener {
+                          if (!avalancheMode && !isPro) showProDialog()
+                          else {
+                              avalancheMode = !avalancheMode
+                              saveData()
+                              refreshUI()
+                          }
+                      }
+                  }
+                  controlCard.addView(btnMode)
+
+                  btnBuyPro = Button(this).apply {
+                      text = "خرید نسخه Pro"
+                      setBackgroundColor(Color.parseColor("#EF6C00"))
+                      setTextColor(Color.WHITE)
+                      setOnClickListener {
+                          if (isPro) Toast.makeText(this@MainActivity, "Pro فعال است.", Toast.LENGTH_SHORT).show()
+                          else showProDialog()
+                      }
+                  }
+                  controlCard.addView(btnBuyPro, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+                  val extraRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(0, dp(8), 0, 0)
+                  }
+                  val etExtra = EditText(this).apply {
+                      hint = "بودجه اضافه ماهانه (تومان)"
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      textSize = 14f
+                      if (extraBudget > 0) setText(extraBudget.toInt().toString())
+                  }
+                  val btnSaveExtra = Button(this).apply {
+                      text = "ثبت"
+                      setOnClickListener {
+                          extraBudget = parseDouble(etExtra.text.toString()) ?: 0.0
+                          saveData()
+                          refreshUI()
+                      }
+                  }
+                  extraRow.addView(etExtra, LinearLayout.LayoutParams(0, -2, 1f))
+                  extraRow.addView(btnSaveExtra)
+                  controlCard.addView(extraRow)
+                  content.addView(controlCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+                  val formCard = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(14), dp(14), dp(14), dp(14))
+                      background = roundedBg(Color.WHITE, 16, Color.parseColor("#E0E0E0"))
+                  }
+                  formCard.addView(TextView(this).apply {
+                      text = "افزودن بدهی جدید"
+                      textSize = 16f
+                      setTextColor(Color.parseColor("#212121"))
+                  })
+
+                  val actName = AutoCompleteTextView(this).apply {
+                      hint = "نام بدهی (بانک / چک / ...)"
+                      textSize = 14f
+                      setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, bankList))
+                      threshold = 1
+                  }
+                  val etBalance = EditText(this).apply {
+                      hint = "مانده کل (تومان)"
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      textSize = 14f
+                  }
+                  val etInstallment = EditText(this).apply {
+                      hint = "قسط ماهانه (تومان)"
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      textSize = 14f
+                  }
+                  val etRate = EditText(this).apply {
+                      hint = "نرخ سود سالانه ٪ (اختیاری)"
+                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                      textSize = 14f
+                  }
+
+                  formCard.addView(actName)
+                  formCard.addView(etBalance)
+                  formCard.addView(etInstallment)
+                  formCard.addView(etRate)
+
+                  val btnAdd = Button(this).apply {
+                      text = "افزودن بدهی"
+                      setBackgroundColor(Color.parseColor("#2E7D32"))
+                      setTextColor(Color.WHITE)
+                      setOnClickListener {
+                          if (!isPro && debts.size >= MAX_FREE_DEBTS) {
+                              AlertDialog.Builder(this@MainActivity)
+                                  .setTitle("محدودیت نسخه رایگان")
+                                  .setMessage("حداکثر $MAX_FREE_DEBTS بدهی در نسخه رایگان.")
+                                  .setPositiveButton("خرید Pro") { _, _ -> showProDialog() }
+                                  .setNegativeButton("بستن", null)
+                                  .show()
+                              return@setOnClickListener
+                          }
+                          val name = actName.text.toString().trim().ifEmpty { "بدهی" }
+                          val bal = parseDouble(etBalance.text.toString()) ?: 0.0
+                          val inst = parseDouble(etInstallment.text.toString()) ?: 0.0
+                          val rate = parseDouble(etRate.text.toString()) ?: 0.0
+                          if (bal <= 0.0) {
+                              Toast.makeText(this@MainActivity, "مانده را وارد کنید", Toast.LENGTH_SHORT).show()
+                              return@setOnClickListener
+                          }
+                          debts.add(Debt(System.currentTimeMillis(), name, bal, inst, rate))
+                          actName.text.clear(); etBalance.text.clear(); etInstallment.text.clear(); etRate.text.clear()
+                          saveData()
+                          refreshUI()
+                      }
+                  }
+                  formCard.addView(btnAdd, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                  content.addView(formCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+                  tvPlanInfo = TextView(this).apply {
+                      textSize = 14f
+                      setTextColor(Color.parseColor("#333333"))
+                      setPadding(dp(12), dp(10), dp(12), dp(10))
+                      background = roundedBg(Color.parseColor("#FFF8E1"), 14, Color.parseColor("#FFE082"))
+                  }
+                  content.addView(tvPlanInfo, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+                  layoutDebts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  content.addView(layoutDebts)
+
+                  root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+                  setContentView(root)
+              }
+
+              private fun simulate(): Triple<Int, Double, List<Pair<Debt, Int>>> {
+                  val active = debts.filter { it.balance > 0.0 }.map { it.copy() }.toMutableList()
+                  if (active.isEmpty()) return Triple(0, 0.0, emptyList())
+
+                  val useAvalanche = isPro && avalancheMode
+                  val payoffMonth = mutableMapOf<Long, Int>()
+                  var month = 0
+                  var totalInterest = 0.0
+
+                  while (active.any { it.balance > 0.0 } && month < 600) {
+                      month++
+                      val ordered = if (useAvalanche) {
+                          active.filter { it.balance > 0 }.sortedByDescending { it.rate }
+                      } else {
+                          active.filter { it.balance > 0 }.sortedBy { it.balance }
+                      }
+                      var pool = extraBudget
+                      ordered.forEach { d ->
+                          if (d.rate > 0) {
+                              val interest = d.balance * (d.rate / 100.0 / 12.0)
+                              d.balance += interest
+                              totalInterest += interest
+                          }
+                      }
+                      ordered.forEach { d ->
+                          if (d.balance > 0) d.balance -= min(d.balance, d.installment)
+                      }
+                      for (d in ordered) {
+                          if (d.balance > 0 && pool > 0) {
+                              val pay = min(d.balance, pool)
+                              d.balance -= pay
+                              pool -= pay
+                          }
+                      }
+                      ordered.forEach { d ->
+                          if (d.balance <= 0.001 && !payoffMonth.containsKey(d.id)) {
+                              payoffMonth[d.id] = month
+                          }
+                      }
+                      ordered.forEach { od ->
+                          val idx = active.indexOfFirst { it.id == od.id }
+                          if (idx >= 0) active[idx] = od
+                      }
+                  }
+
+                  val resultOrder = debts.filter { it.balance > 0 }.let {
+                      if (useAvalanche) it.sortedByDescending { d -> d.rate } else it.sortedBy { d -> d.balance }
+                  }.map { d -> d to (payoffMonth[d.id] ?: month) }
+
+                  return Triple(month, totalInterest, resultOrder)
+              }
+
+              private fun refreshUI() {
+                  val totalBalance = debts.sumOf { it.balance }
+                  val totalInstallment = debts.sumOf { it.installment }
+                  val (months, interest, order) = simulate()
+                  val years = months / 12
+                  val remMonths = months % 12
+
+                  tvProStatus.text = if (isPro) "نسخه Pro فعال است" else "نسخه رایگان (حداکثر $MAX_FREE_DEBTS بدهی)"
+                  btnMode.text = if (isPro && avalancheMode) "روش: بهمنی" else "روش: گلوله‌برفی (بهمنی در Pro)"
+                  btnBuyPro.text = if (isPro) "Pro فعال ✓" else "خرید نسخه Pro"
+
+                  tvSummary.text = String.format(
+                      Locale.US,
+                      "کل بدهی: %,.0f تومان\nمجموع اقساط: %,.0f تومان\nبودجه اضافه: %,.0f تومان\nزمان تسویه: %d سال و %d ماه\nسود تخمینی: %,.0f تومان",
+                      totalBalance, totalInstallment, extraBudget, years, remMonths, interest
+                  )
+
+                  tvPlanInfo.text = if (debts.isEmpty()) {
+                      "بدهی ثبت نشده است."
+                  } else {
+                      val modeLabel = if (isPro && avalancheMode) "بهمنی" else "گلوله‌برفی"
+                      val lines = order.take(if (isPro) order.size else 2)
+                          .mapIndexed { i, (d, m) -> "${i + 1}. ${d.name} (ماه $m)" }
+                          .joinToString("\n")
+                      "اولویت ($modeLabel):\n$lines"
+                  }
+
+                  layoutDebts.removeAllViews()
+                  val useAvalanche = isPro && avalancheMode
+                  val displayList = debts.sortedWith(
+                      if (useAvalanche) compareByDescending<Debt> { it.rate }.thenBy { it.balance }
+                      else compareBy<Debt> { it.balance }
+                  )
+
+                  displayList.forEach { d ->
+                      val card = LinearLayout(this).apply {
+                          orientation = LinearLayout.VERTICAL
+                          setPadding(dp(14), dp(12), dp(14), dp(12))
+                          background = roundedBg(Color.WHITE, 14, Color.parseColor("#E0E0E0"))
+                      }
+                      card.addView(TextView(this).apply {
+                          text = d.name
+                          textSize = 16f
+                          setTextColor(Color.parseColor("#1A237E"))
+                      })
+                      card.addView(TextView(this).apply {
+                          text = String.format(Locale.US, "مانده: %,.0f | قسط: %,.0f | سود: %.1f%%", d.balance, d.installment, d.rate)
+                          textSize = 13f
+                          setTextColor(Color.DKGRAY)
+                      })
+
+                      val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                      row.addView(Button(this).apply {
+                          text = "پرداخت"
+                          textSize = 12f
+                          setOnClickListener {
+                              val pay = if (d.installment > 0) min(d.balance, d.installment) else d.balance
+                              d.balance = max(0.0, d.balance - pay)
+                              saveData()
+                              refreshUI()
+                          }
+                      }, LinearLayout.LayoutParams(0, -2, 1f))
+                      row.addView(Button(this).apply {
+                          text = "ویرایش"
+                          textSize = 12f
+                          setOnClickListener { showEditDialog(d) }
+                      }, LinearLayout.LayoutParams(0, -2, 1f))
+                      row.addView(Button(this).apply {
+                          text = "حذف"
+                          textSize = 12f
+                          setOnClickListener {
+                              debts.remove(d)
+                              saveData()
+                              refreshUI()
+                          }
+                      }, LinearLayout.LayoutParams(0, -2, 1f))
+
+                      card.addView(row)
+                      layoutDebts.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                  }
+              }
+
+              private fun showEditDialog(debt: Debt) {
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(10), dp(20), dp(10))
+                  }
+                  val etName = EditText(this).apply { setText(debt.name); hint = "نام" }
+                  val etBal = EditText(this).apply { setText(debt.balance.toInt().toString()); hint = "مانده"; inputType = InputType.TYPE_CLASS_NUMBER }
+                  val etInst = EditText(this).apply { setText(debt.installment.toInt().toString()); hint = "قسط"; inputType = InputType.TYPE_CLASS_NUMBER }
+                  val etRate = EditText(this).apply { setText(debt.rate.toString()); hint = "سود"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
+                  layout.addView(etName); layout.addView(etBal); layout.addView(etInst); layout.addView(etRate)
+
+                  AlertDialog.Builder(this)
+                      .setTitle("ویرایش")
+                      .setView(layout)
+                      .setPositiveButton("ذخیره") { _, _ ->
+                          debt.name = etName.text.toString().trim().ifEmpty { "بدهی" }
+                          debt.balance = parseDouble(etBal.text.toString()) ?: debt.balance
+                          debt.installment = parseDouble(etInst.text.toString()) ?: debt.installment
+                          debt.rate = parseDouble(etRate.text.toString()) ?: debt.rate
+                          saveData()
+                          refreshUI()
+                      }
+                      .setNegativeButton("انصراف", null)
+                      .show()
+              }
+
+              private fun saveData() {
+                  val arr = JSONArray()
+                  debts.forEach { d ->
+                      arr.put(JSONObject().apply {
+                          put("id", d.id)
+                          put("name", d.name)
+                          put("balance", d.balance)
+                          put("installment", d.installment)
+                          put("rate", d.rate)
+                      })
+                  }
+                  prefs.edit()
+                      .putString("debts", arr.toString())
+                      .putFloat("extra", extraBudget.toFloat())
+                      .putBoolean("avalanche", avalancheMode)
+                      .putBoolean("is_pro", isPro)
+                      .apply()
+              }
+
+              private fun loadData() {
+                  extraBudget = prefs.getFloat("extra", 0f).toDouble()
+                  avalancheMode = prefs.getBoolean("avalanche", false)
+                  isPro = prefs.getBoolean("is_pro", false)
+                  val arr = JSONArray(prefs.getString("debts", "[]") ?: "[]")
+                  debts.clear()
+                  for (i in 0 until arr.length()) {
+                      val o = arr.getJSONObject(i)
+                      debts.add(Debt(o.getLong("id"), o.getString("name"), o.getDouble("balance"), o.getDouble("installment"), o.getDouble("rate")))
+                  }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  if (::connection.isInitialized) connection.disconnect()
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          keytool -genkeypair -v -keystore release.keystore -alias ghestyar -keyalg RSA -keysize 2048 -validity 10000 -storepass 12345678 -keypass 12345678 -dname "CN=GhestYar, OU=App, O=Pishkhan, L=Tehran, S=Tehran, C=IR"
+          gradle assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhestYar-APK
+          path: app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload Keystore
+        uses: actions/upload-artifact@v4
+        with:
+          name: keystore-backup
+          path: release.keystore
