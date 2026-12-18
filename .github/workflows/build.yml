@@ -8,6 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v4
 
@@ -17,13 +20,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
         with:
-          gradle-version: '8.5'
+          gradle-version: '8.4'
 
       - name: Create Project Files
         run: |
@@ -426,4 +426,287 @@ jobs:
                       setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, bankList))
                       threshold = 1
                   }
-            
+                  val etBalance = EditText(this).apply {
+                      hint = "\u0645\u0627\u0646\u062f\u0647 \u06a9\u0644 (\u062a\u0648\u0645\u0627\u0646)"
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      textSize = 14f
+                  }
+                  val etInstallment = EditText(this).apply {
+                      hint = "\u0642\u0633\u0637 \u0645\u0627\u0647\u0627\u0646\u0647 (\u062a\u0648\u0645\u0627\u0646)"
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      textSize = 14f
+                  }
+                  val etRate = EditText(this).apply {
+                      hint = "\u0646\u0631\u062e \u0633\u0648\u062f \u0633\u0627\u0644\u0627\u0646\u0647 \u066a (\u0627\u062e\u062a\u06cc\u0627\u0631\u06cc)"
+                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                      textSize = 14f
+                  }
+
+                  formCard.addView(actName)
+                  formCard.addView(etBalance)
+                  formCard.addView(etInstallment)
+                  formCard.addView(etRate)
+
+                  val btnAdd = Button(this).apply {
+                      text = "\u0627\u0641\u0632\u0648\u062f\u0646 \u0628\u062f\u0647\u06cc"
+                      setBackgroundColor(Color.parseColor("#2E7D32"))
+                      setTextColor(Color.WHITE)
+                      setOnClickListener {
+                          if (!isPro && debts.size >= MAX_FREE_DEBTS) {
+                              AlertDialog.Builder(this@MainActivity)
+                                  .setTitle("\u0645\u062d\u062f\u0648\u062f\u06cc\u062a \u0646\u0633\u062e\u0647 \u0631\u0627\u06cc\u06af\u0627\u0646")
+                                  .setMessage("\u062d\u062f\u0627\u06a9\u062b\u0631 $MAX_FREE_DEBTS \u0628\u062f\u0647\u06cc \u062f\u0631 \u0646\u0633\u062e\u0647 \u0631\u0627\u06cc\u06af\u0627\u0646.")
+                                  .setPositiveButton("\u062e\u0631\u06cc\u062f Pro") { _, _ -> showProDialog() }
+                                  .setNegativeButton("\u0628\u0633\u062a\u0646", null)
+                                  .show()
+                              return@setOnClickListener
+                          }
+                          val name = actName.text.toString().trim().ifEmpty { "\u0628\u062f\u0647\u06cc" }
+                          val bal = parseDouble(etBalance.text.toString()) ?: 0.0
+                          val inst = parseDouble(etInstallment.text.toString()) ?: 0.0
+                          val rate = parseDouble(etRate.text.toString()) ?: 0.0
+                          if (bal <= 0.0) {
+                              Toast.makeText(this@MainActivity, "\u0645\u0627\u0646\u062f\u0647 \u0631\u0627 \u0648\u0627\u0631\u062f \u06a9\u0646\u06cc\u062f", Toast.LENGTH_SHORT).show()
+                              return@setOnClickListener
+                          }
+                          debts.add(Debt(System.currentTimeMillis(), name, bal, inst, rate))
+                          actName.text.clear(); etBalance.text.clear(); etInstallment.text.clear(); etRate.text.clear()
+                          saveData()
+                          refreshUI()
+                      }
+                  }
+                  formCard.addView(btnAdd, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                  content.addView(formCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+                  tvPlanInfo = TextView(this).apply {
+                      textSize = 14f
+                      setTextColor(Color.parseColor("#333333"))
+                      setPadding(dp(12), dp(10), dp(12), dp(10))
+                      background = roundedBg(Color.parseColor("#FFF8E1"), 14, Color.parseColor("#FFE082"))
+                  }
+                  content.addView(tvPlanInfo, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+                  layoutDebts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  content.addView(layoutDebts)
+
+                  root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+                  setContentView(root)
+              }
+
+              private fun simulate(): Triple<Int, Double, List<Pair<Debt, Int>>> {
+                  val active = debts.filter { it.balance > 0.0 }.map { it.copy() }.toMutableList()
+                  if (active.isEmpty()) return Triple(0, 0.0, emptyList())
+
+                  val useAvalanche = isPro && avalancheMode
+                  val payoffMonth = mutableMapOf<Long, Int>()
+                  var month = 0
+                  var totalInterest = 0.0
+
+                  while (active.any { it.balance > 0.0 } && month < 600) {
+                      month++
+                      val ordered = if (useAvalanche) {
+                          active.filter { it.balance > 0 }.sortedByDescending { it.rate }
+                      } else {
+                          active.filter { it.balance > 0 }.sortedBy { it.balance }
+                      }
+                      var pool = extraBudget
+                      ordered.forEach { d ->
+                          if (d.rate > 0) {
+                              val interest = d.balance * (d.rate / 100.0 / 12.0)
+                              d.balance += interest
+                              totalInterest += interest
+                          }
+                      }
+                      ordered.forEach { d ->
+                          if (d.balance > 0) d.balance -= min(d.balance, d.installment)
+                      }
+                      for (d in ordered) {
+                          if (d.balance > 0 && pool > 0) {
+                              val pay = min(d.balance, pool)
+                              d.balance -= pay
+                              pool -= pay
+                          }
+                      }
+                      ordered.forEach { d ->
+                          if (d.balance <= 0.001 && !payoffMonth.containsKey(d.id)) {
+                              payoffMonth[d.id] = month
+                          }
+                      }
+                      ordered.forEach { od ->
+                          val idx = active.indexOfFirst { it.id == od.id }
+                          if (idx >= 0) active[idx] = od
+                      }
+                  }
+
+                  val resultOrder = debts.filter { it.balance > 0 }.let {
+                      if (useAvalanche) it.sortedByDescending { d -> d.rate } else it.sortedBy { d -> d.balance }
+                  }.map { d -> d to (payoffMonth[d.id] ?: month) }
+
+                  return Triple(month, totalInterest, resultOrder)
+              }
+
+              private fun refreshUI() {
+                  val totalBalance = debts.sumOf { it.balance }
+                  val totalInstallment = debts.sumOf { it.installment }
+                  val (months, interest, order) = simulate()
+                  val years = months / 12
+                  val remMonths = months % 12
+
+                  tvProStatus.text = if (isPro) "\u0646\u0633\u062e\u0647 Pro \u0641\u0639\u0627\u0644 \u0627\u0633\u062a" else "\u0646\u0633\u062e\u0647 \u0631\u0627\u06cc\u06af\u0627\u0646 (\u062d\u062f\u0627\u06a9\u062b\u0631 $MAX_FREE_DEBTS \u0628\u062f\u0647\u06cc)"
+                  btnMode.text = if (isPro && avalancheMode) "\u0631\u0648\u0634: \u0628\u0647\u0645\u0646\u06cc" else "\u0631\u0648\u0634: \u06af\u0644\u0648\u0644\u0647\u200c\u0628\u0631\u0641\u06cc (\u0628\u0647\u0645\u0646\u06cc \u062f\u0631 Pro)"
+                  btnBuyPro.text = if (isPro) "Pro \u0641\u0639\u0627\u0644 \u2713" else "\u062e\u0631\u06cc\u062f \u0646\u0633\u062e\u0647 Pro"
+
+                  tvSummary.text = String.format(
+                      Locale.US,
+                      "\u06a9\u0644 \u0628\u062f\u0647\u06cc: %,.0f \u062a\u0648\u0645\u0627\u0646\n\u0645\u062c\u0645\u0648\u0639 \u0627\u0642\u0633\u0627\u0637: %,.0f \u062a\u0648\u0645\u0627\u0646\n\u0628\u0648\u062f\u062c\u0647 \u0627\u0636\u0627\u0641\u0647: %,.0f \u062a\u0648\u0645\u0627\u0646\n\u0632\u0645\u0627\u0646 \u062a\u0633\u0648\u06cc\u0647: %d \u0633\u0627\u0644 \u0648 %d \u0645\u0627\u0647\n\u0633\u0648\u062f \u062a\u062e\u0645\u06cc\u0646\u06cc: %,.0f \u062a\u0648\u0645\u0627\u0646",
+                      totalBalance, totalInstallment, extraBudget, years, remMonths, interest
+                  )
+
+                  tvPlanInfo.text = if (debts.isEmpty()) {
+                      "\u0628\u062f\u0647\u06cc \u062b\u0628\u062a \u0646\u0634\u062f\u0647 \u0627\u0633\u062a."
+                  } else {
+                      val modeLabel = if (isPro && avalancheMode) "\u0628\u0647\u0645\u0646\u06cc" else "\u06af\u0644\u0648\u0644\u0647\u200c\u0628\u0631\u0641\u06cc"
+                      val lines = order.take(if (isPro) order.size else 2)
+                          .mapIndexed { i, (d, m) -> "${i + 1}. ${d.name} (\u0645\u0627\u0647 $m)" }
+                          .joinToString("\n")
+                      "\u0627\u0648\u0644\u0648\u06cc\u062a ($modeLabel):\n$lines"
+                  }
+
+                  layoutDebts.removeAllViews()
+                  val useAvalanche = isPro && avalancheMode
+                  val displayList = debts.sortedWith(
+                      if (useAvalanche) compareByDescending<Debt> { it.rate }.thenBy { it.balance }
+                      else compareBy<Debt> { it.balance }
+                  )
+
+                  displayList.forEach { d ->
+                      val card = LinearLayout(this).apply {
+                          orientation = LinearLayout.VERTICAL
+                          setPadding(dp(14), dp(12), dp(14), dp(12))
+                          background = roundedBg(Color.WHITE, 14, Color.parseColor("#E0E0E0"))
+                      }
+                      card.addView(TextView(this).apply {
+                          text = d.name
+                          textSize = 16f
+                          setTextColor(Color.parseColor("#1A237E"))
+                      })
+                      card.addView(TextView(this).apply {
+                          text = String.format(Locale.US, "\u0645\u0627\u0646\u062f\u0647: %,.0f | \u0642\u0633\u0637: %,.0f | \u0633\u0648\u062f: %.1f%%", d.balance, d.installment, d.rate)
+                          textSize = 13f
+                          setTextColor(Color.DKGRAY)
+                      })
+
+                      val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                      row.addView(Button(this).apply {
+                          text = "\u067e\u0631\u062f\u0627\u062e\u062a"
+                          textSize = 12f
+                          setOnClickListener {
+                              val pay = if (d.installment > 0) min(d.balance, d.installment) else d.balance
+                              d.balance = max(0.0, d.balance - pay)
+                              saveData()
+                              refreshUI()
+                          }
+                      }, LinearLayout.LayoutParams(0, -2, 1f))
+                      row.addView(Button(this).apply {
+                          text = "\u0648\u06cc\u0631\u0627\u06cc\u0634"
+                          textSize = 12f
+                          setOnClickListener { showEditDialog(d) }
+                      }, LinearLayout.LayoutParams(0, -2, 1f))
+                      row.addView(Button(this).apply {
+                          text = "\u062d\u0630\u0641"
+                          textSize = 12f
+                          setOnClickListener {
+                              debts.remove(d)
+                              saveData()
+                              refreshUI()
+                          }
+                      }, LinearLayout.LayoutParams(0, -2, 1f))
+
+                      card.addView(row)
+                      layoutDebts.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                  }
+              }
+
+              private fun showEditDialog(debt: Debt) {
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(10), dp(20), dp(10))
+                  }
+                  val etName = EditText(this).apply { setText(debt.name); hint = "\u0646\u0627\u0645" }
+                  val etBal = EditText(this).apply { setText(debt.balance.toInt().toString()); hint = "\u0645\u0627\u0646\u062f\u0647"; inputType = InputType.TYPE_CLASS_NUMBER }
+                  val etInst = EditText(this).apply { setText(debt.installment.toInt().toString()); hint = "\u0642\u0633\u0637"; inputType = InputType.TYPE_CLASS_NUMBER }
+                  val etRate = EditText(this).apply { setText(debt.rate.toString()); hint = "\u0633\u0648\u062f"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
+                  layout.addView(etName); layout.addView(etBal); layout.addView(etInst); layout.addView(etRate)
+
+                  AlertDialog.Builder(this)
+                      .setTitle("\u0648\u06cc\u0631\u0627\u06cc\u0634")
+                      .setView(layout)
+                      .setPositiveButton("\u0630\u062e\u06cc\u0631\u0647") { _, _ ->
+                          debt.name = etName.text.toString().trim().ifEmpty { "\u0628\u062f\u0647\u06cc" }
+                          debt.balance = parseDouble(etBal.text.toString()) ?: debt.balance
+                          debt.installment = parseDouble(etInst.text.toString()) ?: debt.installment
+                          debt.rate = parseDouble(etRate.text.toString()) ?: debt.rate
+                          saveData()
+                          refreshUI()
+                      }
+                      .setNegativeButton("\u0627\u0646\u0635\u0631\u0627\u0641", null)
+                      .show()
+              }
+
+              private fun saveData() {
+                  val arr = JSONArray()
+                  debts.forEach { d ->
+                      arr.put(JSONObject().apply {
+                          put("id", d.id)
+                          put("name", d.name)
+                          put("balance", d.balance)
+                          put("installment", d.installment)
+                          put("rate", d.rate)
+                      })
+                  }
+                  prefs.edit()
+                      .putString("debts", arr.toString())
+                      .putFloat("extra", extraBudget.toFloat())
+                      .putBoolean("avalanche", avalancheMode)
+                      .putBoolean("is_pro", isPro)
+                      .apply()
+              }
+
+              private fun loadData() {
+                  extraBudget = prefs.getFloat("extra", 0f).toDouble()
+                  avalancheMode = prefs.getBoolean("avalanche", false)
+                  isPro = prefs.getBoolean("is_pro", false)
+                  val arr = JSONArray(prefs.getString("debts", "[]") ?: "[]")
+                  debts.clear()
+                  for (i in 0 until arr.length()) {
+                      val o = arr.getJSONObject(i)
+                      debts.add(Debt(o.getLong("id"), o.getString("name"), o.getDouble("balance"), o.getDouble("installment"), o.getDouble("rate")))
+                  }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  if (::connection.isInitialized) connection.disconnect()
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          SDKM=$(find /usr/local/lib/android/sdk/cmdline-tools -name sdkmanager | head -n 1)
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+          keytool -genkeypair -v -keystore release.keystore -alias ghestyar -keyalg RSA -keysize 2048 -validity 10000 -storepass 12345678 -keypass 12345678 -dname "CN=GhestYar, OU=App, O=Pishkhan, L=Tehran, ST=Tehran, C=IR"
+          gradle assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhestYar-APK
+          path: app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload Keystore
+        uses: actions/upload-artifact@v4
+        with:
+          name: keystore-backup
+          path: release.keystore
