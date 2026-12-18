@@ -124,8 +124,11 @@ jobs:
           package ir.pishkhan.debtapp.offline2026
           import android.app.AlertDialog
           import android.content.Context
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
           import android.text.InputType
+          import android.view.Gravity
           import android.view.View
           import android.widget.*
           import androidx.activity.ComponentActivity
@@ -144,7 +147,9 @@ jobs:
               private var pro = false
               private lateinit var tv: TextView
               private lateinit var tvp: TextView
+              private lateinit var tvplan: TextView
               private lateinit var bm: Button
+              private lateinit var bp: Button
               private lateinit var box: LinearLayout
               private var pay: Any? = null
 
@@ -156,13 +161,63 @@ jobs:
                   upd()
               }
 
+              private fun hook(cb: Any, keys: List<String>, on0: (() -> Unit)? = null, on1: ((Any?) -> Unit)? = null) {
+                  for (m in cb.javaClass.methods) {
+                      val n = m.name.lowercase()
+                      if (keys.any { n.contains(it) } && m.parameterTypes.size == 1) {
+                          val pt = m.parameterTypes[0]
+                          try {
+                              if (pt == Function0::class.java && on0 != null) {
+                                  val lam: () -> Unit = { on0() }
+                                  m.invoke(cb, lam)
+                              } else if (pt == Function1::class.java && on1 != null) {
+                                  val lam: (Any?) -> Unit = { a -> on1(a) }
+                                  m.invoke(cb, lam)
+                              }
+                          } catch (_: Throwable) {}
+                      }
+                  }
+              }
+
               private fun initIap() {
                   try {
-                      val c = Class.forName("ir.cafebazaar.poolakey.Connection").getConstructor(Context::class.java).newInstance(this)
-                      val sec = Class.forName("ir.cafebazaar.poolakey.config.SecurityCheck")
-                      val dis = try { sec.getMethod("Disable").invoke(null) } catch (_: Throwable) { sec.getDeclaredConstructor().newInstance() }
-                      val cfg = Class.forName("ir.cafebazaar.poolakey.config.PaymentConfiguration").getConstructor(sec).newInstance(dis)
-                      pay = Class.forName("ir.cafebazaar.poolakey.Payment").getConstructor(c.javaClass, cfg.javaClass).newInstance(c, cfg)
+                      val connCls = Class.forName("ir.cafebazaar.poolakey.Connection")
+                      val connObj = connCls.getConstructor(Context::class.java).newInstance(this)
+                      val secCls = Class.forName("ir.cafebazaar.poolakey.config.SecurityCheck")
+                      val dis = try { secCls.getMethod("Disable").invoke(null) } catch (_: Throwable) { secCls.getDeclaredConstructor().newInstance() }
+                      val cfgCls = Class.forName("ir.cafebazaar.poolakey.config.PaymentConfiguration")
+                      val cfgObj = cfgCls.getConstructor(secCls).newInstance(dis)
+                      pay = Class.forName("ir.cafebazaar.poolakey.Payment").getConstructor(connCls, cfgCls).newInstance(connObj, cfgObj)
+
+                      val cm = connCls.methods.firstOrNull { it.name == "connect" } ?: return
+                      val lam: (Any?) -> Unit = { cb ->
+                          if (cb != null) {
+                              hook(cb, listOf("succeed", "connected"), on0 = { query() })
+                              hook(cb, listOf("disconn", "cancel"), on0 = {})
+                              hook(cb, listOf("fail", "error"), on1 = {})
+                          }
+                      }
+                      if (cm.parameterTypes.size == 2) cm.invoke(connObj, activityResultRegistry, lam) else cm.invoke(connObj, lam)
+                  } catch (_: Throwable) {}
+              }
+
+              private fun query() {
+                  try {
+                      val p = pay ?: return
+                      val m = p.javaClass.methods.firstOrNull { it.name.contains("PurchasedProducts") } ?: return
+                      val lam: (Any?) -> Unit = { cb ->
+                          if (cb != null) {
+                              hook(cb, listOf("succeed", "success"), on1 = { arg ->
+                                  val l = arg as? List<*>
+                                  val has = l?.any { item ->
+                                      try { item?.javaClass?.methods?.firstOrNull { it.name == "getProductId" }?.invoke(item) == "pro_version" } catch (_: Throwable) { false }
+                                  } == true
+                                  if (has) runOnUiThread { pro = true; save(); upd() }
+                              })
+                              hook(cb, listOf("fail", "error"), on1 = {})
+                          }
+                      }
+                      if (m.parameterTypes.size == 2) m.invoke(p, activityResultRegistry, lam) else m.invoke(p, lam)
                   } catch (_: Throwable) {}
               }
 
@@ -170,37 +225,65 @@ jobs:
                   try {
                       val p = pay ?: return
                       val rCls = Class.forName("ir.cafebazaar.poolakey.request.PurchaseRequest")
-                      val req = try { rCls.getConstructor(String::class.java, String::class.java, String::class.java).newInstance("pro_version", "", null) } catch (_: Throwable) { rCls.getConstructor(String::class.java, String::class.java).newInstance("pro_version", "") }
+                      val req = try {
+                          rCls.getConstructor(String::class.java, String::class.java, String::class.java).newInstance("pro_version", "", null)
+                      } catch (_: Throwable) {
+                          rCls.getConstructor(String::class.java, String::class.java).newInstance("pro_version", "")
+                      }
                       val m = p.javaClass.methods.firstOrNull { it.name.contains("purchase") } ?: return
-                      m.invoke(p, activityResultRegistry, req, kotlin.jvm.functions.Function1<Any?, Unit> { cb ->
-                          if (cb != null) for (f in cb.javaClass.declaredFields) {
-                              try { f.isAccessible = true; if (f.type == kotlin.jvm.functions.Function0::class.java && f.name.lowercase().contains("suc")) f.set(cb, kotlin.jvm.functions.Function0<Unit> { pro = true; save(); runOnUiThread { upd() } }) } catch (_: Throwable) {}
+                      val lam: (Any?) -> Unit = { cb ->
+                          if (cb != null) {
+                              hook(cb, listOf("succeed", "success"), on0 = { runOnUiThread { pro = true; save(); upd() } }, on1 = { runOnUiThread { pro = true; save(); upd() } })
+                              hook(cb, listOf("cancel"), on0 = {}, on1 = {})
+                              hook(cb, listOf("fail", "error"), on0 = {}, on1 = {})
                           }
-                      })
+                      }
+                      m.invoke(p, activityResultRegistry, req, lam)
                   } catch (_: Throwable) {}
               }
 
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
               private fun build() {
-                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(30,30,30,30) }
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.parseColor("#F4F6F9"))
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
+                  }
+                  root.addView(TextView(this).apply {
+                      text = "\u0642\u0633\u0637\u200c\u06cc\u0627\u0631 \u0622\u0641\u0644\u0627\u06cc\u0646"
+                      textSize = 22f
+                      setTextColor(Color.parseColor("#1B5E20"))
+                      gravity = Gravity.CENTER
+                  })
                   val sc = ScrollView(this)
                   val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutDirection = View.LAYOUT_DIRECTION_RTL }
                   sc.addView(c)
-                  tvp = TextView(this).apply { textSize = 15f }
-                  tv = TextView(this).apply { textSize = 14f }
+                  tvp = TextView(this).apply { textSize = 15f; gravity = Gravity.CENTER }
+                  tv = TextView(this).apply { textSize = 15f; setTextColor(Color.parseColor("#1B5E20")) }
                   bm = Button(this).apply { setOnClickListener { if (!pro && !aval) dlg() else { aval = !aval; save(); upd() } } }
-                  val bp = Button(this).apply { text = "\u062e\u0631\u06cc\u062f Pro"; setOnClickListener { if (!pro) dlg() } }
+                  bp = Button(this).apply { text = "\u062e\u0631\u06cc\u062f Pro"; setBackgroundColor(Color.parseColor("#EF6C00")); setTextColor(Color.WHITE); setOnClickListener { if (!pro) dlg() } }
                   val en = EditText(this).apply { hint = "\u0646\u0627\u0645 \u0628\u062f\u0647\u06cc" }
-                  val eb = EditText(this).apply { hint = "\u0645\u0627\u0646\u062f\u0647"; inputType = InputType.TYPE_CLASS_NUMBER }
-                  val ei = EditText(this).apply { hint = "\u0642\u0633\u0637 \u0645\u0627\u0647\u0627\u0646\u0647"; inputType = InputType.TYPE_CLASS_NUMBER }
-                  val er = EditText(this).apply { hint = "\u0633\u0648\u062f \u066a"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
-                  val ba = Button(this).apply { text = "\u0627\u0641\u0632\u0648\u062f\u0646"; setOnClickListener {
-                      if (!pro && list.size >= 2) { dlg(); return@setOnClickListener }
-                      val b = eb.text.toString().toDoubleOrNull() ?: 0.0
-                      if (b <= 0.0) return@setOnClickListener
-                      list.add(Debt(System.currentTimeMillis(), en.text.toString().ifEmpty { "\u0628\u062f\u0647\u06cc" }, b, ei.text.toString().toDoubleOrNull() ?: 0.0, er.text.toString().toDoubleOrNull() ?: 0.0))
-                      en.text.clear(); eb.text.clear(); ei.text.clear(); er.text.clear(); save(); upd()
-                  } }
-                  c.addView(tvp); c.addView(tv); c.addView(bm); c.addView(bp); c.addView(en); c.addView(eb); c.addView(ei); c.addView(er); c.addView(ba)
+                  val eb = EditText(this).apply { hint = "\u0645\u0627\u0646\u062f\u0647 (\u062a\u0648\u0645\u0627\u0646)"; inputType = InputType.TYPE_CLASS_NUMBER }
+                  val ei = EditText(this).apply { hint = "\u0642\u0633\u0637 \u0645\u0627\u0647\u0627\u0646\u0647 (\u062a\u0648\u0645\u0627\u0646)"; inputType = InputType.TYPE_CLASS_NUMBER }
+                  val er = EditText(this).apply { hint = "\u0633\u0648\u062f \u0633\u0627\u0644\u0627\u0646\u0647 \u066a"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
+                  val ba = Button(this).apply {
+                      text = "\u0627\u0641\u0632\u0648\u062f\u0646 \u0628\u062f\u0647\u06cc"
+                      setBackgroundColor(Color.parseColor("#2E7D32")); setTextColor(Color.WHITE)
+                      setOnClickListener {
+                          if (!pro && list.size >= 2) { dlg(); return@setOnClickListener }
+                          val b = eb.text.toString().toDoubleOrNull() ?: 0.0
+                          if (b <= 0.0) return@setOnClickListener
+                          list.add(Debt(System.currentTimeMillis(), en.text.toString().ifEmpty { "\u0628\u062f\u0647\u06cc" }, b, ei.text.toString().toDoubleOrNull() ?: 0.0, er.text.toString().toDoubleOrNull() ?: 0.0))
+                          en.text.clear(); eb.text.clear(); ei.text.clear(); er.text.clear()
+                          save(); upd()
+                      }
+                  }
+                  tvplan = TextView(this).apply { textSize = 14f }
+                  c.addView(tvp); c.addView(tv); c.addView(bm); c.addView(bp)
+                  c.addView(en); c.addView(eb); c.addView(ei); c.addView(er); c.addView(ba)
+                  c.addView(tvplan)
                   box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   c.addView(box)
                   root.addView(sc, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -209,18 +292,21 @@ jobs:
 
               private fun dlg() {
                   AlertDialog.Builder(this).setTitle("Pro").setMessage("\u0628\u062f\u0647\u06cc \u0646\u0627\u0645\u062d\u062f\u0648\u062f + \u0628\u0647\u0645\u0646\u06cc")
-                      .setPositiveButton("\u062e\u0631\u06cc\u062f") { _, _ -> buy() }.setNegativeButton("\u0628\u0633\u062a\u0646", null).show()
+                      .setPositiveButton("\u062e\u0631\u06cc\u062f") { _, _ -> buy() }
+                      .setNegativeButton("\u0628\u0633\u062a\u0646", null).show()
               }
 
               private fun upd() {
-                  tvp.text = if (pro) "Pro \u0641\u0639\u0627\u0644" else "\u0631\u0627\u06cc\u06af\u0627\u0646 (2 \u0628\u062f\u0647\u06cc)"
+                  tvp.text = if (pro) "\u0646\u0633\u062e\u0647 Pro \u0641\u0639\u0627\u0644" else "\u0646\u0633\u062e\u0647 \u0631\u0627\u06cc\u06af\u0627\u0646 (2 \u0628\u062f\u0647\u06cc)"
                   bm.text = if (pro && aval) "\u0631\u0648\u0634: \u0628\u0647\u0645\u0646\u06cc" else "\u0631\u0648\u0634: \u06af\u0644\u0648\u0644\u0647\u200c\u0628\u0631\u0641\u06cc"
+                  bp.text = if (pro) "Pro \u0641\u0639\u0627\u0644 \u2713" else "\u062e\u0631\u06cc\u062f Pro"
                   tv.text = String.format(Locale.US, "\u06a9\u0644 \u0628\u062f\u0647\u06cc: %,.0f | \u0627\u0642\u0633\u0627\u0637: %,.0f", list.sumOf { it.b }, list.sumOf { it.i })
+                  tvplan.text = "\u0627\u0648\u0644\u0648\u06cc\u062a \u067e\u0631\u062f\u0627\u062e\u062a \u0628\u0631 \u0627\u0633\u0627\u0633 \u0631\u0648\u0634 \u0641\u0639\u0644\u06cc"
                   box.removeAllViews()
                   val sorted = list.sortedWith(if (pro && aval) compareByDescending<Debt> { it.r }.thenBy { it.b } else compareBy { it.b })
                   sorted.forEach { d ->
                       val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                      row.addView(TextView(this).apply { text = String.format(Locale.US, "%s | %,.0f | %.1f%%", d.n, d.b, d.r) }, LinearLayout.LayoutParams(0, -2, 1f))
+                      row.addView(TextView(this).apply { text = String.format(Locale.US, "%s | %,.0f | %,.0f | %.1f%%", d.n, d.b, d.i, d.r) }, LinearLayout.LayoutParams(0, -2, 1f))
                       row.addView(Button(this).apply { text = "\u067e\u0631\u062f\u0627\u062e\u062a"; setOnClickListener { d.b = max(0.0, d.b - min(d.b, d.i)); save(); upd() } })
                       row.addView(Button(this).apply { text = "\u062d\u0630\u0641"; setOnClickListener { list.remove(d); save(); upd() } })
                       box.addView(row)
